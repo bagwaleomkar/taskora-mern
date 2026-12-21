@@ -1,4 +1,5 @@
 const jwt = require('jsonwebtoken');
+const crypto = require('crypto');
 
 const REFRESH_COOKIE_NAME = 'taskora_refresh';
 const REFRESH_COOKIE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
@@ -32,8 +33,12 @@ function signAccessToken(userId) {
 /**
  * Generates a signed JWT refresh token stored in an HttpOnly cookie.
  */
-function signRefreshToken(userId) {
-  return jwt.sign({ type: 'refresh' }, getRefreshSecret(), {
+function createRefreshTokenId() {
+  return crypto.randomBytes(32).toString('hex');
+}
+
+function signRefreshToken(userId, sessionId, tokenId) {
+  return jwt.sign({ type: 'refresh', sid: String(sessionId), jti: tokenId }, getRefreshSecret(), {
     subject: String(userId),
     expiresIn: process.env.JWT_REFRESH_EXPIRES_IN || '7d',
   });
@@ -47,9 +52,17 @@ function verifyAccessToken(token) {
   return decoded;
 }
 
-function verifyRefreshToken(token) {
-  const decoded = jwt.verify(token, getRefreshSecret());
-  if (decoded.type !== 'refresh' || !decoded.sub) {
+function verifyRefreshToken(token, options = {}) {
+  const decoded = jwt.verify(token, getRefreshSecret(), {
+    ignoreExpiration: options.ignoreExpiration === true,
+  });
+  if (
+    decoded.type !== 'refresh' ||
+    !/^[a-f\d]{24}$/i.test(decoded.sub || '') ||
+    !/^[a-f\d]{24}$/i.test(decoded.sid || '') ||
+    !/^[a-f\d]{64}$/i.test(decoded.jti || '') ||
+    !Number.isFinite(decoded.exp)
+  ) {
     throw new Error('Invalid refresh token payload');
   }
   return decoded;
@@ -84,6 +97,7 @@ function formatSafeUser(user) {
 
 module.exports = {
   REFRESH_COOKIE_NAME,
+  createRefreshTokenId,
   signAccessToken,
   signRefreshToken,
   verifyAccessToken,

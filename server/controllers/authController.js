@@ -1,10 +1,13 @@
+const mongoose = require('mongoose');
 const { User } = require('../models/User');
 const { Task } = require('../models/Task');
+const { RefreshSession } = require('../models/RefreshSession');
 const ApiError = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
 const { parseCookies } = require('../utils/cookies');
 const {
   REFRESH_COOKIE_NAME,
+  createRefreshTokenId,
   signAccessToken,
   signRefreshToken,
   verifyRefreshToken,
@@ -59,7 +62,17 @@ const login = asyncHandler(async (req, res) => {
   }
 
   const accessToken = signAccessToken(user._id);
-  const refreshToken = signRefreshToken(user._id);
+  const sessionId = new mongoose.Types.ObjectId();
+  const tokenId = createRefreshTokenId();
+  const refreshToken = signRefreshToken(user._id, sessionId, tokenId);
+  const refreshClaims = verifyRefreshToken(refreshToken);
+
+  await RefreshSession.create({
+    _id: sessionId,
+    user: user._id,
+    currentTokenId: tokenId,
+    expiresAt: new Date(refreshClaims.exp * 1000),
+  });
 
   res.cookie(REFRESH_COOKIE_NAME, refreshToken, getRefreshCookieOptions());
 
@@ -99,8 +112,20 @@ const refresh = asyncHandler(async (req, res) => {
     throw new ApiError(401, 'Invalid session token. Please log in again.');
   }
 
+  if (!mongoose.Types.ObjectId.isValid(decoded.sub)) {
+    res.clearCookie(REFRESH_COOKIE_NAME, {
+      ...getRefreshCookieOptions(),
+      maxAge: undefined,
+    });
+    throw new ApiError(401, 'Invalid session token. Please log in again.');
+  }
+
   const user = await User.findById(decoded.sub).select('-password');
   if (!user) {
+    await RefreshSession.updateOne(
+      { _id: decoded.sid, user: decoded.sub, revokedAt: null },
+      { $set: { revokedAt: new Date() } }
+    );
     res.clearCookie(REFRESH_COOKIE_NAME, {
       ...getRefreshCookieOptions(),
       maxAge: undefined,
@@ -108,8 +133,64 @@ const refresh = asyncHandler(async (req, res) => {
     throw new ApiError(401, 'User account no longer exists.');
   }
 
+  const session = await RefreshSession.findOne({
+    _id: decoded.sid,
+    user: decoded.sub,
+  });
+  const now = new Date();
+  if (!session || session.revokedAt || session.expiresAt <= now) {
+    res.clearCookie(REFRESH_COOKIE_NAME, {
+      ...getRefreshCookieOptions(),
+      maxAge: undefined,
+    });
+    throw new ApiError(401, 'Session is no longer active. Please log in again.');
+  }
+
+  if (session.currentTokenId !== decoded.jti) {
+    await RefreshSession.updateOne(
+      { _id: session._id, user: decoded.sub, revokedAt: null },
+      { $set: { revokedAt: now } }
+    );
+    res.clearCookie(REFRESH_COOKIE_NAME, {
+      ...getRefreshCookieOptions(),
+      maxAge: undefined,
+    });
+    throw new ApiError(401, 'Refresh token reuse detected. Please log in again.');
+  }
+
+  const nextTokenId = createRefreshTokenId();
+  const newRefreshToken = signRefreshToken(user._id, session._id, nextTokenId);
+  const newRefreshClaims = verifyRefreshToken(newRefreshToken);
+  const rotatedSession = await RefreshSession.findOneAndUpdate(
+    {
+      _id: session._id,
+      user: user._id,
+      currentTokenId: decoded.jti,
+      expiresAt: { $gt: now },
+      revokedAt: null,
+    },
+    {
+      $set: {
+        currentTokenId: nextTokenId,
+        expiresAt: new Date(newRefreshClaims.exp * 1000),
+      },
+    },
+    { new: true }
+  );
+
+  if (!rotatedSession) {
+    await RefreshSession.updateOne(
+      { _id: session._id, user: user._id, revokedAt: null },
+      { $set: { revokedAt: new Date() } }
+    );
+    res.clearCookie(REFRESH_COOKIE_NAME, {
+      ...getRefreshCookieOptions(),
+      maxAge: undefined,
+    });
+    throw new ApiError(401, 'Refresh token reuse detected. Please log in again.');
+  }
+
   const newAccessToken = signAccessToken(user._id);
-  const newRefreshToken = signRefreshToken(user._id);
   res.cookie(REFRESH_COOKIE_NAME, newRefreshToken, getRefreshCookieOptions());
 
   res.status(200).json({
@@ -143,7 +224,25 @@ const getMe = asyncHandler(async (req, res) => {
  * @desc   Log out user by clearing the HttpOnly refresh cookie
  * @route  POST /api/auth/logout
  */
-const logout = asyncHandler(async (_req, res) => {
+const logout = asyncHandler(async (req, res) => {
+  const cookies = parseCookies(req.headers.cookie);
+  const refreshToken = cookies[REFRESH_COOKIE_NAME];
+  if (refreshToken) {
+    let decoded;
+    try {
+      decoded = verifyRefreshToken(refreshToken, { ignoreExpiration: true });
+    } catch {
+      decoded = null;
+    }
+
+    if (decoded) {
+      await RefreshSession.updateOne(
+        { _id: decoded.sid, user: decoded.sub, revokedAt: null },
+        { $set: { revokedAt: new Date() } }
+      );
+    }
+  }
+
   res.clearCookie(REFRESH_COOKIE_NAME, {
     ...getRefreshCookieOptions(),
     maxAge: undefined,

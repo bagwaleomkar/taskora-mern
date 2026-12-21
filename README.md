@@ -1,253 +1,290 @@
-# Taskora – Smart Task & Project Management System
+# Taskora - Smart Task & Project Management System
 
-A full-stack multi-user **MERN** web application built for the Software Developer Internship technical assessment at **Frigga Cloud Labs**. Each registered user gets a private, JWT-protected workspace backed by MongoDB where they can manage tasks, monitor upcoming and overdue deadlines, and track real-time productivity analytics.
+Taskora is a full-stack multi-user task and project management application built for the Frigga Cloud Labs Software Developer Internship assessment. It provides private, JWT-protected workspaces backed by MongoDB, with task CRUD, status workflows, dashboard analytics, search, filtering, sorting, and account profile management.
 
----
+## 1. Project Overview
 
-## 1. Project Description
+### Description
 
-Taskora is a clean, responsive SaaS-style task and project management platform built with **React.js (Vite)**, **Node.js**, **Express.js**, and **MongoDB (Mongoose)**. Every statistic, chart, list, search query, filter, and status update operates against live database records through a validated, authenticated REST API.
+Taskora centralizes personal task management in a responsive MERN application. Every signed-in user has a private task workspace; all task reads and mutations are scoped to the authenticated user on the server.
 
----
+### Problem Statement
 
-## 2. Problem Statement
+Users often manage deadlines and priorities across notes, checklists, and disconnected tools. Taskora provides one authenticated workspace for creating, organizing, monitoring, and completing tasks.
 
-Students, developers, and small teams often juggle tasks across scattered notes and static checklists with no structured way to prioritize work, track deadlines, or keep personal tasks private. Taskora centralizes task creation, status tracking, searching, filtering, sorting, and analytics inside one secure multi-user workspace.
+### Objectives
 
----
+- Provide secure multi-user registration and login.
+- Prevent one user from reading or changing another user's tasks.
+- Support complete task CRUD and status transitions.
+- Display live dashboard and task statistics.
+- Provide searchable, filterable, sortable task views.
+- Keep frontend and backend behavior aligned through validation and centralized error handling.
 
-## 3. Features
+## 2. Features
 
-- **Multi-User Authentication & Account Security**
-  - User registration with full name, unique normalized email, strong password checklist (8+ chars, upper/lower/number/special), and confirm password validation.
-  - Salted `bcryptjs` password hashing (`select: false` on schema; never returned in API responses).
-  - Secure login issuing a **short-lived JWT access token** (held only in React memory) plus a **7-day HttpOnly, SameSite=Lax refresh token cookie** (`Secure` in production) for persistent sessions across browser refreshes.
-  - Silent single-flight access token refresh interceptor in Axios.
-  - Protected routes, public-only auth route redirects, Account Profile page (`/profile`), Navbar account dropdown menu, and Logout button.
-- **Strict User-Specific Task Isolation**
-  - Every task document carries a required indexed `owner` reference (`ObjectId` → `User`).
-  - Backend forces `owner: req.user.id` from the verified JWT on creation (ignoring any client-supplied `owner`).
-  - Every read, search, filter, sort, update, status transition, delete, and statistics aggregation enforces `{ owner: req.user.id }` directly inside MongoDB queries.
-  - Cross-user task access returns `404 Not Found` without exposing whether another user's task ID exists.
-- **Dynamic Dashboard & Analytics**
-  - Live per-user statistics: Total, Completed, Pending, In Progress, Overdue tasks, and Completion Percentage.
-  - Pure React + CSS/SVG status donut ring, status breakdown bars, priority distribution, and category completion progress.
-  - Recent Tasks, Upcoming Deadlines, personalized welcome greeting, and friendly empty state.
-- **Complete Task CRUD, Search, Filter & Sort**
-  - Table view and Card Grid view toggle with delete confirmation modal.
-  - Backend-powered search across title/description (ReDoS-safe regex escaping).
-  - Filter by Status (including dynamic `Overdue`), Priority, Category, and Due Date (`overdue`, `today`, `week`, `upcoming`, `none`, or `YYYY-MM-DD`).
-  - Sort by Newest first, Oldest first, Due date ascending/descending (undated last).
-- **Task Details & Status Workflow**
-  - Full detail view with metadata and one-click `Pending → In Progress → Completed` workflow stepper.
-  - Dynamic **Overdue** calculation evaluated against UTC start-of-day.
+- Registration and login with normalized email addresses, password validation, and bcrypt password hashing.
+- Short-lived access JWTs kept in React memory.
+- HttpOnly `taskora_refresh` refresh cookie with refresh-session rotation and reuse detection.
+- Logout that revokes the server-side refresh session and clears the browser cookie.
+- Protected React routes and JWT-protected Express routes.
+- Owner-enforced task creation, retrieval, updates, status changes, deletion, search, filters, sorting, and statistics.
+- Dashboard totals, status breakdown, priority distribution, category progress, recent tasks, and upcoming deadlines.
+- Overdue task calculation.
+- Table/card task views, delete confirmation, account profile, loading states, and toast feedback.
+- Legacy ownerless task records remain hidden and are preserved.
 
----
+## 3. Technologies
 
-## 4. Technologies Used
+| Area | Technology |
+| --- | --- |
+| Frontend | React 18, React Router 7, Axios, Lucide React |
+| Styling | Custom HTML5/CSS3 |
+| Build tooling | Vite 6 |
+| Backend | Node.js, Express 4 |
+| Database | MongoDB, Mongoose 8 |
+| Authentication | JSON Web Tokens (`jsonwebtoken`) and `bcryptjs` |
+| Validation | `express-validator` |
+| Middleware/utilities | `cors`, `dotenv` |
+| Development | Nodemon |
+| Tests | Jest and Supertest |
 
-### Frontend
-- React.js 18 (Hooks & Context API)
-- JavaScript (ES2022)
-- HTML5 & CSS3 (custom design system)
-- Vite 6
-- Axios
-- React Router DOM 7
-- Lucide React (icons)
+## 4. Application Architecture
 
-### Backend
-- Node.js
-- Express.js 4
-- Mongoose 8
-- bcryptjs
-- jsonwebtoken
-- express-validator 7
-- cors
-- dotenv
-- Nodemon (development)
-
-### Database & Testing
-- MongoDB (`taskora_db`, collections: `users`, `tasks`)
-- Jest & Supertest
-
----
-
-## 5. Authentication & JWT Workflow
-
-1. **Register (`POST /api/auth/register`)**: Validates fields, normalizes email to lowercase, rejects duplicates (`409`), hashes password with `bcryptjs` (10 salt rounds), stores user in `users`, and returns safe profile info without `password`.
-2. **Login (`POST /api/auth/login`)**: Verifies credentials via `bcrypt.compare`, signs a short-lived access JWT (`sub = user._id`, `type = 'access'`, default `15m`) and a refresh JWT (`sub = user._id`, `type = 'refresh'`, default `7d`), sets the refresh token as an `HttpOnly; SameSite=Lax; Path=/api/auth` cookie (`Secure` in production), and returns `{ accessToken, user }`.
-3. **Protected Requests**: Axios attaches `Authorization: Bearer <accessToken>` from React memory. `protect` middleware verifies the signature, expiration, token type, and active user record in MongoDB, then attaches `req.user` (`id`, `name`, `email`, timestamps). Missing/invalid/expired tokens return `401`.
-4. **Browser Refresh / Silent Renewal (`POST /api/auth/refresh`)**: On app mount (or if an access token expires during use), Axios sends the `HttpOnly` refresh cookie (`withCredentials: true`). The server verifies the cookie, rotates it, and returns a fresh in-memory `accessToken` + safe user profile.
-5. **Logout (`POST /api/auth/logout`)**: Clears the `HttpOnly` refresh cookie and wipes React auth state + in-memory token. Protected pages immediately redirect to `/login`.
-
----
-
-## 6. Database Schemas
-
-Database: `taskora_db`
-
-### Collection: `users`
-| Field | Type | Rules / Notes |
-| --- | --- | --- |
-| `name` | `String` | Required, trimmed, 2–80 chars |
-| `email` | `String` | Required, unique, trimmed, lowercase, valid email format |
-| `password` | `String` | Required, min 8 chars, hashed via `bcryptjs`, `select: false` |
-| `createdAt` / `updatedAt` | `Date` | Managed by Mongoose `timestamps` |
-
-### Collection: `tasks`
-| Field | Type | Rules / Notes |
-| --- | --- | --- |
-| `owner` | `ObjectId` | Ref `User`, required, indexed — enforces private task ownership |
-| `title` | `String` | Required, trimmed, 1–120 chars |
-| `description` | `String` | Default `""`, trimmed, max 2000 chars |
-| `priority` | `String` | Enum: `Low`, `Medium`, `High` (default `Medium`) |
-| `status` | `String` | Enum: `Pending`, `In Progress`, `Completed` (default `Pending`) |
-| `category` | `String` | Default `"Other"`, trimmed, max 50 chars |
-| `dueDate` | `Date` | Optional, default `null` |
-| `createdAt` / `updatedAt` | `Date` | Managed by Mongoose `timestamps` |
-| `isOverdue` | `Boolean` (virtual) | Dynamically true when `status !== 'Completed'` and `dueDate < startOfTodayUTC` |
-
-Compound owner-scoped indexes on `{ owner: 1, createdAt: -1 }`, `{ owner: 1, status: 1 }`, `{ owner: 1, status: 1, dueDate: 1 }`, `{ owner: 1, priority: 1 }`, `{ owner: 1, category: 1 }`.
-
-### Existing / Legacy Data Migration
-Any pre-auth tasks stored in `taskora_db.tasks` without an `owner` field are **preserved untouched** (never deleted or assigned arbitrarily) and remain hidden from all user accounts. Inspect or explicitly assign them with:
-
-```bash
-cd server
-node scripts/assignLegacyTaskOwner.js                                # dry run (default)
-node scripts/assignLegacyTaskOwner.js --email=user@example.com --apply
+```mermaid
+flowchart LR
+    Browser["React 18 SPA<br/>Vite"] -->|Axios HTTP + Bearer JWT| API["Express API"]
+    Browser -->|HttpOnly refresh cookie| API
+    API --> Auth["Auth controllers"]
+    API --> Tasks["Task controllers"]
+    Auth --> Middleware["Validation and JWT middleware"]
+    Tasks --> Middleware
+    Middleware --> Models["Mongoose models"]
+    Models --> Mongo[("MongoDB")]
 ```
 
----
+### Client Architecture
 
-## 7. API Documentation
+- `client/src/pages` contains route-level screens.
+- `client/src/components` contains reusable UI and route layout components.
+- `client/src/context/AuthContext.jsx` manages access-token and user state.
+- Axios requests use the configured API URL and attach the access JWT.
+- `ProtectedRoute` and `PublicOnlyRoute` enforce route-level authentication behavior.
+
+### Server Architecture
+
+- `server/app.js` configures CORS, JSON parsing, logging, routes, and error handling.
+- `server/routes` declares authentication and task API endpoints.
+- `server/controllers` implements request workflows.
+- `server/middleware` validates input, verifies JWT access tokens, and handles object IDs.
+- `server/models` defines `User`, `Task`, and `RefreshSession` Mongoose schemas.
+- `server/utils` contains JWT, cookie, async, API error, and task helpers.
+
+### Database Structure
+
+- `users`: account identity and bcrypt password hash.
+- `refresh_sessions`: refresh user, current token ID, expiry, and revocation state.
+- `tasks`: task owner, title, description, priority, status, category, due date, and timestamps.
+
+### Authentication Flow
+
+1. Registration normalizes email and hashes the password.
+2. Login verifies credentials and issues a short-lived access JWT.
+3. Login creates a server-side refresh session and sets an HttpOnly refresh cookie.
+4. Protected API requests require `Authorization: Bearer <accessToken>`.
+5. Refresh rotates the refresh token and revokes the session if token reuse is detected.
+6. Logout revokes the session and clears the cookie.
+
+## 5. API Routes
 
 Base URL: `http://localhost:5000`
 
-### Standard Response Format
-```json
-{ "success": true, "message": "...", "data": {} }
+| Method | Route | Authentication | Purpose |
+| --- | --- | --- | --- |
+| `GET` | `/api/health` | Public | MongoDB/API health |
+| `POST` | `/api/auth/register` | Public | Register |
+| `POST` | `/api/auth/login` | Public | Login |
+| `POST` | `/api/auth/refresh` | Refresh cookie | Rotate refresh session |
+| `POST` | `/api/auth/logout` | Public | Revoke session and clear cookie |
+| `GET` | `/api/auth/me` | Bearer JWT | Current profile and task count |
+| `GET` | `/api/tasks/stats` | Bearer JWT | Personal dashboard statistics |
+| `GET` | `/api/tasks` | Bearer JWT | Personal search/filter/sort results |
+| `GET` | `/api/tasks/:id` | Bearer JWT | Personal task details |
+| `POST` | `/api/tasks` | Bearer JWT | Create personal task |
+| `PUT` | `/api/tasks/:id` | Bearer JWT | Update personal task |
+| `PATCH` | `/api/tasks/:id/status` | Bearer JWT | Change task status |
+| `DELETE` | `/api/tasks/:id` | Bearer JWT | Delete personal task |
+
+Task list query options include `search`, `status`, `priority`, `category`, `dueDate`, and `sort`.
+
+## 6. Installation and Setup
+
+### Prerequisites
+
+- Node.js 18 or newer
+- npm
+- MongoDB running locally or a MongoDB connection URI
+- Git
+
+### Clone
+
+```bash
+git clone https://github.com/bagwaleomkar/taskora-mern.git
+cd taskora-mern
 ```
-```json
-{ "success": false, "message": "Meaningful error message" }
+
+### MongoDB
+
+For local MongoDB:
+
+```text
+mongodb://127.0.0.1:27017/taskora_db
 ```
 
-### Health Endpoint
-| Method | Endpoint | Auth | Description |
-| --- | --- | --- | --- |
-| `GET` | `/api/health` | Public | Service & MongoDB connection health status |
+MongoDB must be running before starting the backend.
 
-### Authentication Endpoints
-| Method | Endpoint | Auth | Description |
-| --- | --- | --- | --- |
-| `POST` | `/api/auth/register` | Public | Register a new user (`name`, `email`, `password`, `confirmPassword`) |
-| `POST` | `/api/auth/login` | Public | Verify credentials, return `{ accessToken, user }`, set HttpOnly refresh cookie |
-| `POST` | `/api/auth/refresh` | Cookie | Issue fresh access token & rotate HttpOnly refresh cookie |
-| `POST` | `/api/auth/logout` | Public | Clear HttpOnly refresh cookie |
-| `GET` | `/api/auth/me` | Bearer JWT | Return authenticated user profile & private task count |
+### Backend Environment
 
-### Task Endpoints (All Protected & Owner-Scoped)
-| Method | Endpoint | Auth | Description |
-| --- | --- | --- | --- |
-| `GET` | `/api/tasks/stats` | Bearer JWT | Live per-user dashboard statistics & charts data |
-| `GET` | `/api/tasks` | Bearer JWT | List user's tasks (`?search=&status=&priority=&category=&dueDate=&sort=`) |
-| `GET` | `/api/tasks/:id` | Bearer JWT | Retrieve a single task owned by user (`404` otherwise) |
-| `POST` | `/api/tasks` | Bearer JWT | Create task assigned strictly to `req.user.id` |
-| `PUT` | `/api/tasks/:id` | Bearer JWT | Update task owned by user |
-| `PATCH` | `/api/tasks/:id/status` | Bearer JWT | Update status of task owned by user |
-| `DELETE` | `/api/tasks/:id` | Bearer JWT | Delete task owned by user |
+```bash
+cd server
+cp .env.example .env
+npm install
+```
 
----
-
-## 8. Environment Setup & Running Locally
-
-### Backend (`server/.env`)
-Copy `server/.env.example` to `server/.env` and set strong random secrets:
+Configure `server/.env`:
 
 ```env
 PORT=5000
 MONGODB_URI=mongodb://127.0.0.1:27017/taskora_db
 NODE_ENV=development
 CLIENT_URL=http://localhost:5173
-JWT_ACCESS_SECRET=your_random_access_secret
-JWT_REFRESH_SECRET=your_random_refresh_secret
+JWT_ACCESS_SECRET=replace_with_a_long_random_access_secret
+JWT_REFRESH_SECRET=replace_with_a_long_random_refresh_secret
 JWT_ACCESS_EXPIRES_IN=15m
 JWT_REFRESH_EXPIRES_IN=7d
 ```
 
-### Frontend (`client/.env`)
-Copy `client/.env.example` to `client/.env`:
+Use separate long random values for the access and refresh secrets.
+
+### Frontend Environment
+
+```bash
+cd ../client
+cp .env.example .env
+npm install
+```
+
+Configure `client/.env`:
 
 ```env
 VITE_API_URL=http://localhost:5000
 ```
 
-> **Note on Cookies in Local Dev:** Open the frontend via `http://localhost:5173` (matching `CLIENT_URL` and `VITE_API_URL` host `localhost`) so `SameSite=Lax` HttpOnly refresh cookies are sent cleanly across refreshes.
+## 7. Running the Application
 
-### Install & Start
+Start the backend:
+
 ```bash
-# Backend
-cd taskora/server
-npm install
-npm run dev     # or npm start
+cd server
+npm start
+```
 
-# Frontend
-cd ../client
-npm install
+Development mode with Nodemon:
+
+```bash
 npm run dev
 ```
 
----
+Start the frontend in a separate terminal:
 
-## 9. Testing & Verification Results
+```bash
+cd client
+npm run dev
+```
 
-### Automated Backend Tests (`npm test` in `server/`)
-Executed with **Jest** & **Supertest** against isolated `taskora_test_db`:
-- **Result**: `3/3` test suites passed, `18/18` tests passed (`0` Mongoose warnings).
-- Suites:
-  - `tests/health.test.js` — MongoDB connection, `/api/health`, 404 route handling.
-  - `tests/auth.test.js` — registration, email normalization, bcrypt hashing, duplicate email rejection (`409`), weak password/mismatch rejection (`400`), login JWT `sub` & HttpOnly cookie flags, invalid credentials (`401`), `/api/auth/me`, `/api/auth/refresh`, `/api/auth/logout`, missing/malformed/expired token rejection (`401`).
-  - `tests/tasks.test.js` — unauthenticated `401` enforcement on every task endpoint, spoofed `body.owner` ignored, validation/malformed JSON, User A (3 tasks) vs. User B (2 tasks) isolation, legacy ownerless task hidden, blocked cross-user `GET`/`PUT`/`PATCH`/`DELETE` (`404` with User B record intact), per-user stats, and cross-user search/filter/sort isolation.
+Open `http://localhost:5173`. The API health endpoint is `http://localhost:5000/api/health`.
 
-### End-to-End Multi-User Browser Verification (`http://localhost:5173`)
-Verified across 13 steps using two separate user accounts (**Aarav Sharma** and **Meera Nair**):
-- Unauthenticated `/` redirects to `/login`.
-- Registration form password strength bar (`Strong` on all 5 criteria) + redirect to `/login` with pre-filled email.
-- User A login → personalized `"Welcome back, Aarav"` dashboard, empty state (legacy ownerless task hidden), created 3 tasks, verified `Total=3 / Completed=1 / In Progress=1 / Pending=1`.
-- Full browser page reload maintained User A's authenticated session via HttpOnly refresh cookie.
-- `/profile` showed accurate account details and `Private Tasks Owned: 3`.
-- Logout cleared access and redirected `/tasks` back to `/login`.
-- User B registered, logged in, saw empty Dashboard (`Total=0`), created 2 tasks.
-- Switching back to User A confirmed only User A's 3 tasks appeared, searching `"Beta"` returned `0` results, and manually navigating to User B's task ID URL returned HTTP `404` (`"Task not found"`).
+## 8. Screenshots
 
----
+### Dashboard
 
-## 10. Screenshots
+![Taskora Dashboard](screenshots/dashboard.png)
 
-- Authenticated Dashboard: `screenshots/dashboard.png`
-- All Tasks (Table & Cards): `screenshots/all-tasks.png`
+### All Tasks
 
----
+![Taskora All Tasks](screenshots/all-tasks.png)
 
-## 11. Code0 AI Development Experience
+## 9. AI Development Experience
 
-> **Note:** Document the 3–5 actual activities you performed with Code0 during your assessment below.
+Code0 (GitHub Copilot coding agent) was used as a development assistant during repository review and implementation preparation.
 
-1. **[Activity 1 Title]:** *(Describe the prompt/task, what Code0 assisted with, and how you reviewed or modified the result.)*
-2. **[Activity 2 Title]:** *(Describe the prompt/task, what Code0 assisted with, and how you reviewed or modified the result.)*
-3. **[Activity 3 Title]:** *(Describe the prompt/task, what Code0 assisted with, and how you reviewed or modified the result.)*
+### Code0 Activities
 
----
+1. **Architecture and security review**
+   - **Objective:** Understand the existing MERN structure and assess authentication and task isolation.
+   - **Prompt/task:** Review the React pages/context, Express routes/controllers/middleware, Mongoose models, JWT flow, and owner-scoped task queries.
+   - **Code0 reviewed:** Client routing, backend route protection, owner filters, password handling, CORS, validation, and database models.
+   - **Independent verification:** Routes and behavior were checked against the implementation and backend tests.
+   - **Outcome:** No application-wide rebuild was needed; owner-scoped behavior was preserved.
 
-## 12. Known Limitations & Future Enhancements
+2. **Refresh-token session investigation and implementation attempt**
+   - **Objective:** Improve session lifecycle security beyond a stateless refresh token.
+   - **Prompt/task:** Investigate refresh-token storage, rotation, logout, and replay detection.
+   - **Code0 changed/reviewed:** Added `RefreshSession`, refresh/rotation controller logic, HttpOnly cookie handling, replay revocation, logout revocation, and associated auth tests.
+   - **Independent verification:** The implementation was later run against MongoDB and covered by Jest tests.
+   - **Outcome:** Refresh-token rotation and reuse detection are implemented and verified by the automated suite.
 
-- Refresh tokens are stateless signed JWTs in HttpOnly cookies without a server-side token revocation collection yet (single-device logout clears the cookie; adding a DB-backed refresh token store would support multi-device "log out everywhere").
-- No password reset / email verification flow yet (requires an external email provider outside the core stack).
-- Tasks are not yet paginated for very large datasets.
-- Future enhancements: server-side pagination, Kanban board view, subtasks/comments, role-based shared team workspaces, and automated Playwright/Cypress E2E tests.
+3. **Test database isolation review**
+   - **Objective:** Confirm tests do not use the primary application database.
+   - **Prompt/task:** Review Jest setup, database URIs, collection cleanup, and suite isolation.
+   - **Code0 reviewed:** The test suites use `taskora_test_db` by default and clean relevant collections.
+   - **Independent verification:** The suite was executed locally with MongoDB available.
+   - **Outcome:** 3 suites and 20 tests passed.
 
----
+4. **Final testing and repository review**
+   - **Objective:** Verify backend behavior, frontend compilation, repository hygiene, and submission readiness.
+   - **Prompt/task:** Run the actual package scripts, inspect Git state, test for secrets, and prepare accurate documentation.
+   - **Code0 changed/reviewed:** README, repository ignore rules, test/build evidence, and Git working-tree findings.
+   - **Independent verification:** npm test and npm run build were run and their outputs reviewed.
+   - **Outcome:** Backend tests passed and the frontend production build completed successfully.
 
-## 13. License
+## 10. Testing
 
-Licensed under the [MIT License](LICENSE).
+### Backend
+
+```bash
+cd server
+npm test
+```
+
+Actual verification on MongoDB:
+
+- Test suites: 3 passed
+- Tests: 20 passed
+- Test database: `taskora_test_db`
+- Covered areas: health, registration, login, invalid credentials, refresh rotation, token reuse, logout, bearer protection, task CRUD, cross-user isolation, validation, search, filters, sorting, and per-user statistics.
+
+### Frontend
+
+```bash
+cd client
+npm run build
+```
+
+Actual verification: Vite completed the production build successfully.
+
+The frontend `package.json` does not define an automated browser test script. Browser workflows should therefore be treated as manual verification rather than a Jest/Playwright automated result.
+
+### Known Limitations
+
+- No server-side pagination; large task lists are returned without pagination.
+- No password reset or email verification flow.
+- No account-wide "log out all devices" control.
+- No automated Cypress or Playwright test script in the frontend package.
+- Browser-level refresh behavior should be rechecked after deployment-domain/CORS/cookie configuration changes.
+
+## 11. Repository and Security Notes
+
+- `node_modules`, `.env`, `.env.local`, build output, coverage, logs, and `.code0` state are ignored.
+- `.env.example` files contain placeholders only and must not be replaced with real secrets.
+- Keep JWT secrets and MongoDB credentials outside source control.

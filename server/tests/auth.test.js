@@ -6,10 +6,12 @@ process.env.JWT_REFRESH_EXPIRES_IN = '7d';
 
 const request = require('supertest');
 const jwt = require('jsonwebtoken');
+const mongoose = require('mongoose');
 const app = require('../app');
 const { connectDB, disconnectDB } = require('../config/db');
 const { User } = require('../models/User');
 const { Task } = require('../models/Task');
+const { RefreshSession } = require('../models/RefreshSession');
 
 const TEST_URI =
   process.env.MONGODB_URI_TEST || 'mongodb://127.0.0.1:27017/taskora_test_db';
@@ -21,14 +23,27 @@ describe('Authentication API (/api/auth)', () => {
 
   beforeEach(async () => {
     await Task.deleteMany({});
+    await RefreshSession.deleteMany({});
     await User.deleteMany({});
   });
 
   afterAll(async () => {
     await Task.deleteMany({});
+    await RefreshSession.deleteMany({});
     await User.deleteMany({});
     await disconnectDB();
   });
+
+  function getRefreshCookie(response) {
+    const cookie = (response.headers['set-cookie'] || []).find((value) =>
+      value.startsWith('taskora_refresh=')
+    );
+    return cookie?.split(';')[0];
+  }
+
+  function getRefreshToken(cookie) {
+    return cookie?.slice('taskora_refresh='.length);
+  }
 
   const validUser = {
     name: 'Alice Johnson',
@@ -111,12 +126,24 @@ describe('Authentication API (/api/auth)', () => {
     );
     expect(decoded.sub).toBe(userId);
     expect(decoded.type).toBe('access');
+    expect(loginRes.body.data.refreshToken).toBeUndefined();
 
-    const cookies = loginRes.headers['set-cookie'] || [];
-    const refreshCookie = cookies.find((c) => c.startsWith('taskora_refresh='));
+    const refreshCookie = getRefreshCookie(loginRes);
     expect(refreshCookie).toBeDefined();
-    expect(refreshCookie).toMatch(/HttpOnly/i);
-    expect(refreshCookie).toMatch(/SameSite=Lax/i);
+    expect(loginRes.headers['set-cookie'].join(';')).toMatch(/HttpOnly/i);
+    expect(loginRes.headers['set-cookie'].join(';')).toMatch(/SameSite=Lax/i);
+
+    const refreshClaims = jwt.verify(
+      getRefreshToken(refreshCookie),
+      process.env.JWT_REFRESH_SECRET
+    );
+    const session = await RefreshSession.findById(refreshClaims.sid);
+    expect(refreshClaims.type).toBe('refresh');
+    expect(refreshClaims.sub).toBe(userId);
+    expect(session.user.toString()).toBe(userId);
+    expect(session.currentTokenId).toBe(refreshClaims.jti);
+    expect(session.expiresAt.getTime()).toBe(refreshClaims.exp * 1000);
+    expect(JSON.stringify(loginRes.body)).not.toContain(getRefreshToken(refreshCookie));
   });
 
   test('rejects invalid credentials (wrong password or unknown email)', async () => {
@@ -158,14 +185,88 @@ describe('Authentication API (/api/auth)', () => {
     const refreshRes = await agent.post('/api/auth/refresh');
     expect(refreshRes.statusCode).toBe(200);
     expect(refreshRes.body.data.accessToken).toBeDefined();
+    expect(refreshRes.body.data.refreshToken).toBeUndefined();
 
     // Logout clears refresh cookie
     const logoutRes = await agent.post('/api/auth/logout');
     expect(logoutRes.statusCode).toBe(200);
+    const rotatedClaims = jwt.verify(
+      getRefreshToken(getRefreshCookie(refreshRes)),
+      process.env.JWT_REFRESH_SECRET
+    );
+    const revokedSession = await RefreshSession.findById(rotatedClaims.sid);
+    expect(revokedSession.revokedAt).toBeInstanceOf(Date);
 
     // Refresh after logout must fail with 401
     const afterLogout = await agent.post('/api/auth/refresh');
     expect(afterLogout.statusCode).toBe(401);
+  });
+
+  test('rotates a refresh token once and revokes its session when the old token is reused', async () => {
+    await request(app).post('/api/auth/register').send(validUser);
+    const loginRes = await request(app).post('/api/auth/login').send({
+      email: 'alice.johnson@example.com',
+      password: 'Password1!',
+    });
+    const oldCookie = getRefreshCookie(loginRes);
+    const oldClaims = jwt.verify(getRefreshToken(oldCookie), process.env.JWT_REFRESH_SECRET);
+
+    const refreshRes = await request(app)
+      .post('/api/auth/refresh')
+      .set('Cookie', oldCookie);
+    expect(refreshRes.statusCode).toBe(200);
+    const newCookie = getRefreshCookie(refreshRes);
+    const newClaims = jwt.verify(getRefreshToken(newCookie), process.env.JWT_REFRESH_SECRET);
+    expect(newClaims.jti).not.toBe(oldClaims.jti);
+
+    const replayRes = await request(app)
+      .post('/api/auth/refresh')
+      .set('Cookie', oldCookie);
+    expect(replayRes.statusCode).toBe(401);
+    expect(replayRes.body.message).toMatch(/reuse/i);
+
+    const session = await RefreshSession.findById(oldClaims.sid);
+    expect(session.revokedAt).toBeInstanceOf(Date);
+
+    const rotatedTokenRes = await request(app)
+      .post('/api/auth/refresh')
+      .set('Cookie', newCookie);
+    expect(rotatedTokenRes.statusCode).toBe(401);
+  });
+
+  test('rejects expired or wrong-owner refresh tokens without refreshing another session', async () => {
+    await request(app).post('/api/auth/register').send(validUser);
+    const loginRes = await request(app).post('/api/auth/login').send({
+      email: 'alice.johnson@example.com',
+      password: 'Password1!',
+    });
+    const cookie = getRefreshCookie(loginRes);
+    const claims = jwt.verify(getRefreshToken(cookie), process.env.JWT_REFRESH_SECRET);
+
+    const expiredToken = jwt.sign(
+      { type: 'refresh', sid: claims.sid, jti: claims.jti },
+      process.env.JWT_REFRESH_SECRET,
+      { subject: claims.sub, expiresIn: -10 }
+    );
+    const expiredRes = await request(app)
+      .post('/api/auth/refresh')
+      .set('Cookie', `taskora_refresh=${expiredToken}`);
+    expect(expiredRes.statusCode).toBe(401);
+
+    const wrongOwnerToken = jwt.sign(
+      { type: 'refresh', sid: claims.sid, jti: claims.jti },
+      process.env.JWT_REFRESH_SECRET,
+      { subject: new mongoose.Types.ObjectId().toString(), expiresIn: '7d' }
+    );
+    const wrongOwnerRes = await request(app)
+      .post('/api/auth/refresh')
+      .set('Cookie', `taskora_refresh=${wrongOwnerToken}`);
+    expect(wrongOwnerRes.statusCode).toBe(401);
+
+    const session = await RefreshSession.findById(claims.sid);
+    expect(session.revokedAt).toBeNull();
+    const validRes = await request(app).post('/api/auth/refresh').set('Cookie', cookie);
+    expect(validRes.statusCode).toBe(200);
   });
 
   test('rejects missing, invalid, and expired Bearer tokens on /api/auth/me', async () => {
